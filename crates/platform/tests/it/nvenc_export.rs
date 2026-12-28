@@ -109,6 +109,10 @@ fn hardware_export_matches_the_software_export() {
         eprintln!("no NVENC here: byte-identical software fallback verified");
         return;
     }
+    if report.encoder_id != "nvenc" {
+        eprintln!("NVENC was not the encoder here ({}): skipping NVENC-specific assertions", report.encoder_id);
+        return;
+    }
     assert_eq!(report.frames, 72);
     assert_eq!(after.frames - before.frames, 72, "every picture went through NVENC");
     // the result names the encoder that wrote the file, so a hardware-written file is not
@@ -156,7 +160,7 @@ fn what_nvenc_does_not_take_goes_to_the_software_encoder() {
         (0, 1)
     );
     // an odd frame size is rounded to even by the pipeline, so NVENC still takes it
-    let hardware_available = filmcraft_platform::nvenc::available() || amf_available() || qsv_h264_available();
+    let hardware_available = filmcraft_platform::nvenc::available() || amf_available() || qsv_h264_available() || vaapi_h264_available();
     let odd = run("odd.mp4", &|s| s.frame_size = Some((641, 359)));
     assert_eq!(odd, if hardware_available { (24, 0) } else { (0, 1) });
     // Off never touches the hardware encoder
@@ -236,6 +240,18 @@ fn cqp_multipass_lookahead_and_spatial_aq_encode_for_h264_and_hevc() {
             let sz = std::fs::metadata(&vbr.path).unwrap().len();
             eprintln!("{codec_label} VBR (multipass={mp}, spatial_aq={aq}, lookahead={la:?}): {sz} bytes");
         }
+    }
+}
+
+/// VA-API H.264 on Linux takes an export when no NVIDIA GPU does (and tries first after NVENC).
+fn vaapi_h264_available() -> bool {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    {
+        filmcraft_platform::vaapi::encode::h264_available()
+    }
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    {
+        false
     }
 }
 

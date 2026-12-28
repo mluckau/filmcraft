@@ -89,13 +89,13 @@ pub trait VideoEncoder: Send {
     fn prepare_ahead(&self) -> Option<PrepareAhead> {
         None
     }
-    /// The hardware encoder doing the work ("NVENC", "VideoToolbox"), `None` for FilmCraft's own
+    /// The hardware encoder doing the work ("NVENC", "VideoToolbox", "VA-API"), `None` for FilmCraft's own
     /// software encoders: what the export's [`crate::Report::encoder`] names.
     fn hardware(&self) -> Option<&'static str> {
         None
     }
     /// A stable identifier of the encoder for [`crate::Report::encoder_id`]: "software",
-    /// "nvenc", "videotoolbox", "media_foundation". Machine-readable where
+    /// "nvenc", "videotoolbox", "media_foundation", "vaapi". Machine-readable where
     /// [`VideoEncoder::hardware`] is the display name, so a consumer can compare it without
     /// matching text. A hardware encoder that overrides `hardware` must override this too,
     /// or its export is reported as software.

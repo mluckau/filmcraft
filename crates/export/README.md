@@ -68,7 +68,7 @@ The export result says which encoder wrote the stream, and why a hardware encode
 Two fields, both absent from the JSON when they are empty:
 
 ```json
-"encoder":    "NVENC"            // the encoder that ran: "NVENC", "VideoToolbox", or "software"
+"encoder":    "NVENC"            // the encoder that ran: "NVENC", "VideoToolbox", "VA-API", or "software"
 "encoder_id": "nvenc"            // stable identifier
 ```
 

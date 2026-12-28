@@ -94,6 +94,9 @@ pub fn register() -> Availability {
         }
     });
 
+    // On Linux NVENC is tried before VA-API (register_encoder prepends, so VA-API goes in first).
+    #[cfg(target_os = "linux")]
+    filmcraft_export::register_encoder(vaapi::encode::factory);
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     {
         filmcraft_export::register_encoder(nvenc::export::factory);

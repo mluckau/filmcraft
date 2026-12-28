@@ -71,7 +71,7 @@ remain in effect; implementation differences are not exceptions to those rules.
 | Windows | [`amf::ffi`](../../crates/platform/src/amf/ffi.rs), [`amf::session`](../../crates/platform/src/amf/session.rs) | AMD AMF declarations, `amfrt64.dll` loading, encoder sessions and host-surface writes (see the AMF addendum). |
 | 64-bit Linux | [`nvdec::cuvid`](../../crates/platform/src/nvdec/cuvid.rs) | NVDEC driver calls, parser callbacks and CUDA readback, using `nvenc::device`. |
 | 64-bit Linux | [`nvdec::vulkan`](../../crates/platform/src/nvdec/vulkan.rs) | Match CUDA and Vulkan devices, share a decoder transfer buffer, and synchronize ownership before handing textures to the compositor. |
-| Linux | [`vaapi::va`](../../crates/platform/src/vaapi/va.rs) | libva/libva-drm loading, displays, decoding, surface readback and logging. |
+| Linux | [`vaapi::va`](../../crates/platform/src/vaapi/va.rs) | libva/libva-drm loading, displays, decoding and encoding sessions, surface readback and logging. |
 | 64-bit Linux | [`nvenc::gpu`](../../crates/platform/src/nvenc/gpu.rs) | Vulkan device creation with external memory and semaphores, and CUDA import of the exported buffer for NVENC's GPU input. |
 | Linux | [`driver_order`](../../crates/platform/src/driver_order.rs) | Loads `libcuda.so.1` and calls `cuInit` once per process, after the VA-API driver, so NVIDIA's two drivers never start at the same time. |
 | macOS | [`display_color::tag_windows_srgb`](../../crates/platform/src/display_color.rs) (function only) | Tags each window's Metal layer with its colour space (#2115); a non-media window-system call, like `cursor`. |
@@ -377,3 +377,25 @@ be registered, under these rules.
 The rest of the guarantee is unchanged: what the hardware path does not take is declined up front,
 and a decoder that fails mid-stream becomes the software decoder. No decoder on `main` uses a
 tolerance yet.
+
+
+## Addendum (2026-12-29): VA-API H.264 hardware encoding on Linux
+
+VA-API encoding for Export lives beside the VA-API decoder: `vaapi::encode` is safe code and
+`vaapi::va` (already allowed) adds the encode session calls. No new `unsafe` module is added.
+
+- **Declarations:** the encode structures are transcribed from libva's MIT-licensed `va.h` and
+  `va_enc_h264.h` into `vaapi/ffi.rs` (plain data, no `unsafe`), and their sizes, offsets and
+  constants are checked against a C compiler's view in `vaapi/abi_tests.rs` (as for the decode
+  declarations).
+- **Host side stays safe:** SPS / PPS / slice-header RBSP writing, emulation prevention, levels,
+  rate-control and HRD parameters and the `avcC` sample entry are safe Rust in `vaapi::encode`.
+  The packed headers are built by the app, not the driver; no callbacks are registered.
+- **Containment:** the public API is safe (`vaapi::encode::factory` and `h264_available`; the
+  encoder itself is crate-private and reaches the export registry behind `VideoEncoder`). Every
+  `unsafe` block in the new code has a `// SAFETY:` comment, driver-returned offsets, sizes and
+  segment lists are checked before slicing, and all buffers, surfaces, images, the context and
+  the config are released on every path (`Drop` for the session).
+- **Opt-in and fallback:** like NVENC, it takes H.264 only when `ExportSettings::hardware_encoding`
+  is `Auto`, declines settings it cannot write, and lets the software encoder run; a mid-export
+  hardware failure ends the export with an error.

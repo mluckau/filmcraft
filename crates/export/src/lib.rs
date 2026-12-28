@@ -173,12 +173,12 @@ pub struct Report {
     /// Further files written besides `path` (MXF OP-Atom audio files).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_files: Vec<String>,
-    /// The video encoder that ran: the hardware encoder's name ("NVENC", "VideoToolbox"), or
-    /// "software" for FilmCraft's own. `None` for exports without one (audio, image sequences, GIF).
+    /// The video encoder that ran: the hardware encoder's name ("NVENC", "VideoToolbox",
+    /// "VA-API"), or "software" for FilmCraft's own. `None` for exports without one (audio, image sequences, GIF).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoder: Option<String>,
     /// A stable identifier of the encoder that wrote the stream: "software", "nvenc",
-    /// "videotoolbox", "media_foundation". A consumer compares this; `encoder` is the
+    /// "videotoolbox", "media_foundation", "vaapi". A consumer compares this; `encoder` is the
     /// readable text. An image sequence, and every report that is not an export, leaves it
     /// empty.
     #[serde(skip_serializing_if = "String::is_empty")]

@@ -97,6 +97,18 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   NVENC declines (CRF, all-intra H.264, two-pass, non-square pixels, interlacing, other colour
   signals, odd or zero sizes), and leaves H.264 and H.265 to NVENC where an NVIDIA GPU has it. The bindings are private (`amf::ffi`,
   `amf::session`); see the AMF addendum of [ADR 0001](../../docs/adr/0001-platform-ffi.md).
+- **Linux: VA-API H.264 encoding** (`vaapi/encode.rs`, safe host side over `vaapi/va.rs`), for
+  Export with Hardware encoding Auto (off by default): Intel (iHD, i965) and AMD / Mesa VA-API
+  drivers encode 8-bit SDR BT.709 4:2:0 Baseline / Main / High in MP4 / MOV. It uses
+  `VAEntrypointEncSlice` (or `VAEntrypointEncSliceLP`), VBR or CBR rate control with HRD, and
+  packed SPS / PPS / slice headers built in safe Rust (our own parameter-set writer; the `avcC`
+  comes from the same SPS / PPS). Pictures go from the export's RGBA through the software
+  encoder's BT.709 limited conversion into NV12 input surfaces (`vaDeriveImage`, or `vaPutImage`
+  where a driver cannot derive), into reconstructed surfaces that P pictures reference; one IDR
+  at each keyframe distance, no B-frames. It declines CRF, CQP, two-pass, all-intra H.264, High 10,
+  HDR and non-BT.709 signals, non-square pixels, interlaced output, odd or zero sizes, MXF,
+  and sizes / bitrates outside H.264's levels. It is registered before NVENC so NVENC is tried
+  first; where no hardware encoder takes the export, the software encoder runs.
 - **Linux: NVDEC, H.264 (`avcC`), HEVC (`hvcC`) and VP8 (`vp08`)** on NVIDIA's proprietary driver
   (`nvdec/`): H.264 8-bit, HEVC 8- / 10-bit and VP8 8-bit, 4:2:0 progressive. `libnvcuvid.so.1` and
   `libcuda.so.1` are loaded at run time; without them (or without a device) nothing is registered.
@@ -352,6 +364,31 @@ transform may belong to the other one.
   `hvcC` / `av1C` sample-entry construction, and overlong LEB128 OBU safety on any host; live
   hardware MFT encode requires an Intel GPU host with Media Foundation QSV encoder drivers.
 
+## Hardware H.264 encoding (Linux, VA-API)
+
+`va/` carries the libva FFI (existing allowance); `encode.rs` is the safe host side and the export
+factory. `register()` puts `vaapi::encode::factory` in front of the software encoder on Linux
+(before NVENC, so NVENC is tried first).
+
+- **Opt-in and declines:** only H.264 with `ExportSettings::hardware_encoding == Auto`; two-pass,
+  CRF, CQP, all-intra, High 10, HDR / non-BT.709 signals, non-square pixels, interlaced output,
+  odd or zero sizes, MXF, sizes over `u16::MAX`, unsupported frame rates, and settings whose
+  required bitrate exceeds every H.264 level decline cleanly (the software encoder runs and the
+  report says why). A failure during an export ends it with an error.
+- **Packed headers and rate control:** SPS (High / Main / Constrained Baseline), PPS and slice
+  headers are written by `BitWriter`; emulation prevention keeps them Annex B-safe. Rate control
+  is `VA_RC_CBR` or `VA_RC_VBR` (falling back to `VA_RC_VBR_CONSTRAINED`), with frame-rate, rate
+  control and HRD misc parameters. Packed SPS / PPS go with every IDR; the slice header goes with
+  every picture.
+- **Surfaces:** four NV12 input surfaces (display size) and four reconstructed surfaces (coded
+  size, macroblock-aligned), a context with no render targets. Cropping copies the display size
+  out of the coded size in the SPS / sequence parameters. `vaDeriveImage` writes the input
+  surface directly; a driver that refuses it falls back to `vaCreateImage` + `vaPutImage`.
+- **Tests:** `tests/it/vaapi_export.rs` (Linux: real export against the software encoder, fallback
+  and decline cases, CBR and Baseline; skips hardware assertions where no VA-API H.264 encoder
+  exists), unit tests in `vaapi/encode.rs` (settings, levels, parameter sets, slice headers) and
+  `vaapi/abi_tests.rs` (the encode structs against libva's headers).
+
 ## Background job threads (macOS)
 
 `register()` installs a call to `thread_priority::lower_current_thread` (a refusal is logged) as
@@ -379,7 +416,7 @@ opens keep their priority. Windows and Linux are not covered yet ([ADR 0002](../
   libva's error-message callback) runs under `catch_unwind`; every `unsafe` block has a `// SAFETY:` comment; the public API is safe.
 - **Counted:** `perf.stats` `decode.hardware` (frames, software frames, sessions, declined,
   fallbacks; `filmcraft_codecs::hw::hw_stats`) and `backend` (the registered backend's name,
-  `filmcraft_codecs::hw::hw_backend`). `export.hardware` counts the hardware encoders' (VideoToolbox, NVENC, AMD AMF, Intel Quick Sync) frames, sessions and declines.
+  `filmcraft_codecs::hw::hw_backend`). `export.hardware` counts the hardware encoders' (VideoToolbox, NVENC, AMD AMF, Intel Quick Sync, VA-API) frames, sessions and declines.
 
 ## Tests
 
@@ -405,7 +442,9 @@ opens keep their priority. Windows and Linux are not covered yet ([ADR 0002](../
 | `src/nvdec/abi_tests.rs` | FFI structs' sizes, alignments, field offsets and constants against a C compiler's view of NVIDIA's `cuviddec.h` / `nvcuvid.h` (nv-codec-headers) |
 | `tests/vaapi.rs` (Linux, VA-API) | HEVC Main (open GOP: CRA + RASL), Main 10, scaling lists, 3 slices with WPP (10-bit), weighted prediction with 4 references, transform skip + AMP + B-pyramid (10-bit, open GOP), Main / Main 10 at 1080p and 2160p (compared picture by picture, little memory); H.264 High (B-pyramid), Constrained Baseline with 3 slices per picture, Main with explicit weighted prediction (P and B) and 4 references, temporal direct, custom scaling matrices (JVT) with the 8x8 transform and 2 slices, an open-GOP stream, and 1080p / 2160p, 640×360 (coded 368: cropping): every picture **bit-exact** with our software decoder, same pts order, count, colour and aspect, also after `reset` + reseek to every later sync sample (after an open-GOP I picture, from the seek point on), a mid-stream `flush` with decoding carrying on, and a full pass after resets; forced mid-stream failures (`VaDecoder::fail_after`) at five points continue with the software decoder's exact output; interlaced and 10-bit H.264, 4:2:2 HEVC and the Off setting are declined; an HEVC mid-GOP flush is not checked (it ends the stream, as in software); seeded mutation of samples (through the hybrid and straight into the hardware decoder) and of `avcC` records never panics or hangs; 40 decoders created and dropped; concurrent decoders; a decoder moving between threads |
 | `src/vaapi/tests.rs` (every OS) | The H.264 and HEVC front ends with a recording stand-in for the hardware, on x264 streams (B-pyramid, weighted prediction, 4 slices, open GOP with temporal direct) and x265 streams (open GOP with RASL, B-pyramid, Main 10 with 2 slices and weighted prediction): output order and pts are the software decoder's, also after seeks and a mid-stream flush; every buffer is consistent (current surface free, references decoded and listed once, reference lists of the active length, slice data offsets inside the slice); damaged samples are errors |
-| `src/vaapi/abi_tests.rs` | FFI structs' sizes, alignments, field offsets, constants and bit-field positions against a C compiler's view of libva's `va.h`, `va_dec_hevc.h` and `va_dec_vp8.h` (VA-API 1.23) |
+| `tests/it/vaapi_export.rs` (Linux, VA-API) | Export with Hardware encoding through VA-API against the software encoder: hardware-written MP4 decodes in our decoder (worst luma PSNR above 25 dB) and ffmpeg, counters (`encoder` "VA-API", `encoder_id` "vaapi"), byte-identical software fallback where no encoder exists, declined two-pass / MXF / Off exports going to software, CBR and Constrained Baseline exports |
+| `src/vaapi/encode.rs` unit tests | Settings and declines (Off, other formats, odd sizes, two-pass, CRF, CQP, HDR, interlacing, non-square pixels, MXF, High 10, all-intra), H.264 profile / level / keyframe / frame-rate fields, bitrate ceiling, SPS / PPS / slice-header framing and emulation prevention, driver failure declining to software |
+| `src/vaapi/abi_tests.rs` | FFI structs' sizes, alignments, field offsets, constants and bit-field positions against a C compiler's view of libva's `va.h`, `va_dec_hevc.h`, `va_enc_h264.h` and `va_dec_vp8.h` (VA-API 1.23), including the H.264 encode buffers, misc parameters, `VACodedBufferSegment` and `VASurfaceAttrib` |
 
 Fixtures are made with ffmpeg into `target/fixtures/platform/` (generator only, never linked);
 tests skip without ffmpeg or without a hardware decoder.
@@ -442,7 +481,7 @@ surface over as a DMABUF - the plane layout, the objects' file descriptors and t
 modifiers, checked against the C layout in `abi_tests.rs` and on a real driver in `va.rs`'s test -
 but nothing imports it into wgpu yet, which needs raw Vulkan (`wgpu-hal`) and a same-GPU rule);
 B-frames in the VideoToolbox encoders and 10-bit / HDR HEVC (Main 10) in
-VideoToolbox; VA-API encoding; field-coded H.264; 4:4:4 and 4:2:2 encoding with NVENC, HDR
+VideoToolbox; VA-API HEVC / AV1 encoding; field-coded H.264; 4:4:4 and 4:2:2 encoding with NVENC, HDR
 H.264 with NVENC (HDR H.264 stays with the software encoder), HDR10 MaxCLL / MaxFALL measured from
 the pictures (they are written as 0, unknown), AV1 with NVENC, H.265 on Linux without NVENC, and encoders
 from vendors other than NVIDIA, AMD and Intel on Windows (through Media Foundation); VP9 / AV1 4:4:4 and 12-bit on Windows.
