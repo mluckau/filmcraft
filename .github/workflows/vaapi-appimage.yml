@@ -1,0 +1,85 @@
+name: VA-API AppImage
+
+# Builds the Linux x86_64 AppImage with VA-API H.264 hardware encoding on an Ubuntu 22.04 runner
+# (glibc 2.35 floor) and attaches it to a GitHub release in this repository.
+# - Push a tag like v0.21.2-vaapi-h264: publishes/updates that tag's release.
+# - Manual run: publishes under the given tag, or vaapi-appimage-<run number> when left empty.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (empty: vaapi-appimage-<run number>)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vaapi-appimage-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  appimage:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: stable
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
+            libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev \
+            libvulkan1 zsync
+      - name: Build AppImage
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: packaging/linux/package.sh --formats "appimage"
+      - name: Verify AppImage
+        run: |
+          set -euo pipefail
+          appimage="$(ls dist/release/*.AppImage)"
+          test -x "$appimage"
+          "$appimage" --appimage-extract-and-run --version
+          test -s "$appimage.zsync"
+          (cd dist/release && sha256sum "$(basename "$appimage")" > "$(basename "$appimage").sha256")
+          ls -lh dist/release
+      - name: Publish GitHub release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$EVENT_TAG" ]]; then
+            tag="$EVENT_TAG"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            tag="$INPUT_TAG"
+          else
+            tag="vaapi-appimage-$RUN_NUMBER"
+          fi
+          assets=(dist/release/*.AppImage dist/release/*.AppImage.zsync dist/release/*.AppImage.sha256)
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+              --title "FilmCraft AppImage $tag" \
+              --notes "Automatically built Linux x86_64 AppImage from ${GITHUB_SHA} by the VA-API AppImage workflow." \
+              --latest
+          fi
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets
