@@ -266,13 +266,18 @@ impl VaEncoder {
     /// picture: the per-node trial behind [`new`](Self::new)'s node selection. It runs
     /// on its own fresh display handle (see [`new`](Self::new)).
     fn trial_encodes(node: u32, cfg: &Config) -> bool {
-        // 320x240, not a token size: some drivers refuse tiny encode surfaces.
-        let (w, h) = (320u32, 240u32);
+        // Not a token size: some drivers refuse tiny encode surfaces, and Mesa radeonsi's
+        // HEVC encoder rejects 320x240 with resolution-not-supported while 640x360 works.
+        let (w, h) = if cfg.profile.hevc() { (640u32, 360u32) } else { (320u32, 240u32) };
         let Ok(display) = Display::open_node(node).map(Arc::new) else {
             return false;
         };
-        let Ok(session) = EncSession::new_on_display(display, cfg.profile.va_profile(), cfg.rc.va_value(), cfg.profile.bits(), (w, h)) else {
-            return false;
+        let session = match EncSession::new_on_display(display, cfg.profile.va_profile(), cfg.rc.va_value(), cfg.profile.bits(), (w, h)) {
+            Ok(s) => s,
+            Err(e) => {
+                log::debug!("VA-API trial session on /dev/dri/renderD{node}: {e}");
+                return false;
+            }
         };
         let mut trial = Self {
             session,
@@ -287,11 +292,23 @@ impl VaEncoder {
         };
         let encoded = if cfg.profile.bits() == 8 {
             let rgba = vec![128u8; (w * h * 4) as usize];
-            trial.encode_rgba(&rgba, (w * 4) as usize).map(|(d, _)| !d.is_empty()).unwrap_or(false)
+            match trial.encode_rgba(&rgba, (w * 4) as usize) {
+                Ok((d, _)) => !d.is_empty(),
+                Err(e) => {
+                    log::debug!("VA-API trial encode on /dev/dri/renderD{node}: {e}");
+                    false
+                }
+            }
         } else {
             let luma = vec![0u8; (w * h * 2) as usize];
             let chroma = vec![0u8; (w * h * 2 / 2) as usize];
-            trial.encode_biplanar(&luma, (w * 2) as usize, &chroma, (w * 2) as usize, 2).map(|(d, _)| !d.is_empty()).unwrap_or(false)
+            match trial.encode_biplanar(&luma, (w * 2) as usize, &chroma, (w * 2) as usize, 2) {
+                Ok((d, _)) => !d.is_empty(),
+                Err(e) => {
+                    log::debug!("VA-API trial encode on /dev/dri/renderD{node}: {e}");
+                    false
+                }
+            }
         };
         if encoded {
             // Keep the trial session alive on this node (see `TRIAL_SESSIONS`): the
