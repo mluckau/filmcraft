@@ -78,6 +78,7 @@ jobs:
             gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
               --title "FilmCraft AppImage $tag" \
               --notes "Automatically built Linux x86_64 AppImage from ${GITHUB_SHA} by the VA-API AppImage workflow." \
               --latest
